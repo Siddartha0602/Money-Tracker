@@ -84,13 +84,7 @@ const SUGGESTION_PRESETS = [
   { label: 'Refund / Cashback', type: 'credit', category: 'Bonus', wallet: 'UPI' },
 ];
 
-const QUICK_CHIPS = [
-  { label: 'Rent', type: 'debit', category: 'Rent & Bills', wallet: 'Bank' },
-  { label: 'Groceries', type: 'debit', category: 'Food', wallet: 'UPI' },
-  { label: 'Cab', type: 'debit', category: 'Travel', wallet: 'UPI' },
-  { label: 'Salary', type: 'credit', category: 'Salary', wallet: 'Bank' },
-  { label: 'Refund', type: 'credit', category: 'Bonus', wallet: 'UPI' },
-];
+
 
 const STORAGE_KEYS = {
   transactions: 'fintrack_transactions_v1',
@@ -2058,23 +2052,6 @@ export default function App() {
               </div>
             )}
 
-            <div className="flex flex-wrap gap-1.5">
-              {QUICK_CHIPS.map((chip) => (
-                <button
-                  key={chip.label}
-                  type="button"
-                  onClick={() => {
-                    setType(chip.type);
-                    setCategory(chip.category);
-                    setWallet(chip.wallet);
-                    if (!description) setDescription(chip.label);
-                  }}
-                  className="text-[11px] px-2.5 py-1 rounded-full bg-slate-950/90 hover:bg-white/10 border border-white/10 text-slate-300 transition"
-                >
-                  {chip.type === 'credit' ? '+' : '-'} {chip.label}
-                </button>
-              ))}
-            </div>
 
             <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-950/90 border border-white/10 rounded-2xl">
               <button
