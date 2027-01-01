@@ -28,6 +28,10 @@ import {
   TrendingUp,
   Bell,
   CheckCircle2,
+  Calculator,
+  Clock,
+  X,
+  BarChart3,
 } from 'lucide-react';
 import {
   BarChart,
@@ -47,25 +51,45 @@ import { CURRENCIES, CATEGORIES } from './data/currencies';
 const PIE_COLORS = ['#38bdf8', '#34d399', '#fb7185', '#fbbf24', '#a78bfa', '#2dd4bf', '#f472b6', '#60a5fa'];
 const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 const WALLETS = ['UPI', 'Bank', 'Credit Card', 'Cash'];
+const DEFAULT_PICKER_DATE = '2027-01-30';
+
+const DEBIT_CATEGORIES = Array.from(
+  new Set([
+    'Rent & Bills',
+    ...(Array.isArray(CATEGORIES?.debit) ? CATEGORIES.debit.map((c) => (c === 'Bills' ? 'Rent & Bills' : c)) : []),
+    'Food',
+    'Travel',
+    'Shopping',
+    'Other',
+  ])
+);
 
 const GREETING_TEMPLATES = [
-  (name) => `Hey ${name}, ready when you are`,
-  (name) => `Welcome back, ${name}`,
-  (name) => `Good to see you, ${name}`,
-  (name) => `${name}, let’s check today’s numbers`,
-  (name) => `Back in the zone, ${name}`,
-  (name) => `A calm start for you, ${name}`,
-  (name) => `Everything’s in one place, ${name}`,
+  (name) => (name ? `Hey ${name}, ready when you are` : 'Ready when you are'),
+  (name) => (name ? `Welcome back, ${name}` : 'Welcome back'),
+  (name) => (name ? `Good to see you, ${name}` : 'Good to see you'),
+  (name) => (name ? `${name}, let’s check today’s numbers` : 'Let’s check today’s numbers'),
+  (name) => (name ? `Back in the zone, ${name}` : 'Back in the zone'),
+  (name) => (name ? `A calm start for you, ${name}` : 'A calm start for today'),
+  (name) => (name ? `Everything’s in one place, ${name}` : 'Everything’s in one place'),
 ];
 
 const SUGGESTION_PRESETS = [
-  { label: 'Rent', type: 'debit', category: 'Bills', wallet: 'Bank' },
+  { label: 'Rent', type: 'debit', category: 'Rent & Bills', wallet: 'Bank' },
   { label: 'Groceries', type: 'debit', category: 'Food', wallet: 'UPI' },
   { label: 'Metro / Cab', type: 'debit', category: 'Travel', wallet: 'UPI' },
   { label: 'Transfer to Savings', type: 'debit', category: 'Other', wallet: 'Bank' },
-  { label: 'Electricity Bill', type: 'debit', category: 'Bills', wallet: 'UPI' },
+  { label: 'Electricity Bill', type: 'debit', category: 'Rent & Bills', wallet: 'UPI' },
   { label: 'Salary', type: 'credit', category: 'Salary', wallet: 'Bank' },
   { label: 'Refund / Cashback', type: 'credit', category: 'Bonus', wallet: 'UPI' },
+];
+
+const QUICK_CHIPS = [
+  { label: 'Rent', type: 'debit', category: 'Rent & Bills', wallet: 'Bank' },
+  { label: 'Groceries', type: 'debit', category: 'Food', wallet: 'UPI' },
+  { label: 'Cab', type: 'debit', category: 'Travel', wallet: 'UPI' },
+  { label: 'Salary', type: 'credit', category: 'Salary', wallet: 'Bank' },
+  { label: 'Refund', type: 'credit', category: 'Bonus', wallet: 'UPI' },
 ];
 
 const STORAGE_KEYS = {
@@ -78,6 +102,8 @@ const STORAGE_KEYS = {
   greetingIdx: 'fintrack_greeting_idx_v1',
   weeklyCongrats: 'fintrack_weekly_congrats_v1',
   monthlyCongrats: 'fintrack_monthly_congrats_v1',
+  welcomeDismissed: 'fintrack_welcome_dismissed_v1',
+  showCharts: 'fintrack_show_charts_v1',
 };
 
 const DB_NAME = 'fintrack_pro_db';
@@ -106,19 +132,50 @@ const mirrorToIndexedDB = async (payload) => {
   }
 };
 
+function toIsoDate(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function toTimeHHMM(dateObj = new Date()) {
+  const h = String(dateObj.getHours()).padStart(2, '0');
+  const m = String(dateObj.getMinutes()).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
+const formatTime12h = (hhmm) => {
+  if (!hhmm || !/^\d{2}:\d{2}$/.test(String(hhmm))) return '';
+  const [hStr, mStr] = String(hhmm).split(':');
+  const h = Number(hStr);
+  const period = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${mStr} ${period}`;
+};
+
+const normalizeCategory = (cat, type) => {
+  const raw = String(cat || (type === 'debit' ? 'Other' : 'Salary'));
+  return raw === 'Bills' ? 'Rent & Bills' : raw;
+};
+
 const migrateTransactions = (rawList) => {
   if (!Array.isArray(rawList)) return [];
   return rawList
     .filter((item) => item && typeof item === 'object')
-    .map((item, idx) => ({
-      id: item.id || `migrated-${Date.now()}-${idx}`,
-      date: /^\d{4}-\d{2}-\d{2}$/.test(String(item.date || '')) ? String(item.date) : toIsoDate(new Date()),
-      type: item.type === 'debit' ? 'debit' : 'credit',
-      category: String(item.category || (item.type === 'debit' ? 'Other' : 'Salary')),
-      description: String(item.description || item.category || 'Entry'),
-      amount: Math.max(0, Number(item.amount) || 0),
-      wallet: WALLETS.includes(item.wallet) ? item.wallet : 'UPI',
-    }))
+    .map((item, idx) => {
+      const txType = item.type === 'debit' ? 'debit' : 'credit';
+      return {
+        id: item.id || `migrated-${Date.now()}-${idx}`,
+        date: /^\d{4}-\d{2}-\d{2}$/.test(String(item.date || '')) ? String(item.date) : toIsoDate(new Date()),
+        time: /^\d{2}:\d{2}$/.test(String(item.time || '')) ? String(item.time) : '',
+        type: txType,
+        category: normalizeCategory(item.category, txType),
+        description: String(item.description || item.category || 'Entry'),
+        amount: Math.max(0, Number(item.amount) || 0),
+        wallet: WALLETS.includes(item.wallet) ? item.wallet : 'UPI',
+      };
+    })
     .filter((t) => t.amount > 0);
 };
 
@@ -131,7 +188,7 @@ const migrateBills = (rawList) => {
       name: String(b.name || 'Bill').trim(),
       amount: Math.max(0, Number(b.amount) || 0),
       dueDay: Math.min(28, Math.max(1, Number(b.dueDay) || 1)),
-      category: String(b.category || 'Bills'),
+      category: normalizeCategory(b.category || 'Rent & Bills', 'debit'),
       wallet: WALLETS.includes(b.wallet) ? b.wallet : 'UPI',
       lastPaidMonth: typeof b.lastPaidMonth === 'string' ? b.lastPaidMonth : '',
     }))
@@ -166,13 +223,6 @@ const safeReadNumber = (key, fallback = 0) => {
     return fallback;
   }
 };
-
-function toIsoDate(dateObj) {
-  const y = dateObj.getFullYear();
-  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
-  const d = String(dateObj.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
 
 const parseIsoDate = (isoDate) => {
   const [y, m, d] = String(isoDate || '').split('-').map(Number);
@@ -223,9 +273,95 @@ const escapeHtml = (value) =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
-function CustomDatePicker({ value, onChange }) {
+const evaluateMathExpr = (expr) => {
+  const normalized = String(expr || '').replace(/×/g, '*').replace(/÷/g, '/').replace(/\s+/g, '');
+  if (!normalized || !/^[0-9+\-*/.()]+$/.test(normalized)) return null;
+
+  const tokens = [];
+  let i = 0;
+  while (i < normalized.length) {
+    const ch = normalized[i];
+    if ((ch >= '0' && ch <= '9') || ch === '.') {
+      let numStr = ch;
+      i++;
+      while (i < normalized.length && ((normalized[i] >= '0' && normalized[i] <= '9') || normalized[i] === '.')) {
+        numStr += normalized[i];
+        i++;
+      }
+      if (numStr.split('.').length > 2) return null;
+      tokens.push({ type: 'num', value: Number(numStr) });
+    } else if ('+-*/()'.includes(ch)) {
+      tokens.push({ type: 'op', value: ch });
+      i++;
+    } else {
+      return null;
+    }
+  }
+
+  let pos = 0;
+  const parseExpr = () => {
+    let val = parseTerm();
+    if (val === null) return null;
+    while (pos < tokens.length && (tokens[pos].value === '+' || tokens[pos].value === '-')) {
+      const op = tokens[pos++].value;
+      const rhs = parseTerm();
+      if (rhs === null) return null;
+      val = op === '+' ? val + rhs : val - rhs;
+    }
+    return val;
+  };
+
+  const parseTerm = () => {
+    let val = parseFactor();
+    if (val === null) return null;
+    while (pos < tokens.length && (tokens[pos].value === '*' || tokens[pos].value === '/')) {
+      const op = tokens[pos++].value;
+      const rhs = parseFactor();
+      if (rhs === null) return null;
+      if (op === '/') {
+        if (rhs === 0) return null;
+        val /= rhs;
+      } else {
+        val *= rhs;
+      }
+    }
+    return val;
+  };
+
+  const parseFactor = () => {
+    if (pos >= tokens.length) return null;
+    const tok = tokens[pos];
+    if (tok.value === '+') {
+      pos++;
+      return parseFactor();
+    }
+    if (tok.value === '-') {
+      pos++;
+      const v = parseFactor();
+      return v === null ? null : -v;
+    }
+    if (tok.type === 'num') {
+      pos++;
+      return tok.value;
+    }
+    if (tok.value === '(') {
+      pos++;
+      const inner = parseExpr();
+      if (inner === null || pos >= tokens.length || tokens[pos].value !== ')') return null;
+      pos++;
+      return inner;
+    }
+    return null;
+  };
+
+  const result = parseExpr();
+  if (result === null || pos !== tokens.length || !Number.isFinite(result)) return null;
+  return Math.round(result * 100) / 100;
+};
+
+function SimpleDatePicker({ value, onChange, placeholderLabel = '30 Jan 2027' }) {
   const [open, setOpen] = useState(false);
-  const [viewMonth, setViewMonth] = useState(() => (value ? value.slice(0, 7) : toIsoDate(new Date()).slice(0, 7)));
+  const [viewMonth, setViewMonth] = useState(() => (value ? value.slice(0, 7) : DEFAULT_PICKER_DATE.slice(0, 7)));
   const containerRef = useRef(null);
 
   useEffect(() => {
@@ -252,14 +388,14 @@ function CustomDatePicker({ value, onChange }) {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="w-full flex items-center justify-between gap-2 bg-slate-900/90 border border-white/10 hover:border-cyan-400/50 rounded-xl px-3 py-2 text-xs text-slate-100 transition"
+        className="w-full flex items-center justify-between gap-2 bg-slate-950/90 border border-white/10 hover:border-cyan-400/50 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 transition"
       >
-        <span>{formatDisplayDate(value)}</span>
+        <span>{value ? formatDisplayDate(value) : placeholderLabel}</span>
         <Calendar className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
       </button>
 
       {open && (
-        <div className="absolute z-50 mt-2 right-0 w-64 bg-[#0c1324]/95 backdrop-blur-xl border border-white/15 rounded-2xl p-3 shadow-2xl shadow-black/70">
+        <div className="absolute z-50 mt-2 right-0 w-64 bg-[#0c1324]/95 backdrop-blur-xl border border-white/15 rounded-2xl p-3 shadow-2xl shadow-black/75">
           <div className="flex items-center justify-between mb-3">
             <button
               type="button"
@@ -295,7 +431,9 @@ function CustomDatePicker({ value, onChange }) {
                     setOpen(false);
                   }}
                   className={`py-1.5 rounded-lg transition ${
-                    iso === value ? 'bg-gradient-to-r from-cyan-400 to-indigo-500 text-slate-950 font-bold' : 'text-slate-200 hover:bg-white/10'
+                    iso === value
+                      ? 'bg-gradient-to-r from-cyan-400 to-indigo-500 text-slate-950 font-bold'
+                      : 'text-slate-200 hover:bg-white/10'
                   }`}
                 >
                   {day}
@@ -305,6 +443,318 @@ function CustomDatePicker({ value, onChange }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function CalendarPopupModal({
+  open,
+  onClose,
+  selectedDate,
+  onSelectDate,
+  onApplyFilter,
+  transactions,
+  formatMoney,
+  currencySymbol,
+}) {
+  const [viewMonth, setViewMonth] = useState(() => (selectedDate ? selectedDate.slice(0, 7) : DEFAULT_PICKER_DATE.slice(0, 7)));
+
+  useEffect(() => {
+    if (open) {
+      setViewMonth(selectedDate ? selectedDate.slice(0, 7) : DEFAULT_PICKER_DATE.slice(0, 7));
+    }
+  }, [open, selectedDate]);
+
+  const dailySummaryMap = useMemo(() => {
+    const map = {};
+    transactions.forEach((t) => {
+      if (!t.date) return;
+      if (!map[t.date]) map[t.date] = { credit: 0, debit: 0 };
+      if (t.type === 'credit') map[t.date].credit += t.amount;
+      else map[t.date].debit += t.amount;
+    });
+    return map;
+  }, [transactions]);
+
+  const dayEntries = useMemo(() => {
+    if (!selectedDate) return [];
+    return transactions
+      .filter((t) => t.date === selectedDate)
+      .sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
+  }, [transactions, selectedDate]);
+
+  if (!open) return null;
+
+  const [year, month] = viewMonth.split('-').map(Number);
+  const firstDay = new Date(year, month - 1, 1).getDay();
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const cells = [];
+  for (let i = 0; i < firstDay; i++) cells.push(null);
+  for (let d = 1; d <= daysInMonth; d++) cells.push(d);
+
+  const daySummary = selectedDate ? dailySummaryMap[selectedDate] || { credit: 0, debit: 0 } : { credit: 0, debit: 0 };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg rounded-3xl bg-[#0b1222] border border-cyan-400/25 p-5 sm:p-6 space-y-4 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-2xl bg-cyan-400/15 border border-cyan-400/30 flex items-center justify-center text-cyan-300">
+              <Calendar className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base sm:text-lg font-extrabold text-white">Day-Wise Activity</h2>
+              <p className="text-[11px] text-slate-400">Credits & expenses for any selected date</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300"
+            aria-label="Close calendar modal"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="bg-slate-950/80 border border-white/10 rounded-2xl p-3.5 space-y-3">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setViewMonth((m) => shiftMonthKey(m, -1))}
+              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 transition"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span className="text-xs font-bold text-slate-100">{formatMonthLabel(viewMonth)}</span>
+            <button
+              type="button"
+              onClick={() => setViewMonth((m) => shiftMonthKey(m, 1))}
+              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 transition"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-7 gap-1 text-center text-[11px] text-slate-400">
+            {WEEKDAYS.map((wd) => (
+              <div key={wd}>{wd}</div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-7 gap-1 text-center text-xs">
+            {cells.map((day, idx) => {
+              if (!day) return <div key={`empty-${idx}`} />;
+              const iso = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+              const info = dailySummaryMap[iso];
+              const hasCredit = (info?.credit || 0) > 0;
+              const hasDebit = (info?.debit || 0) > 0;
+              const isSelected = iso === selectedDate;
+              return (
+                <button
+                  key={iso}
+                  type="button"
+                  onClick={() => onSelectDate(iso)}
+                  className={`py-2 rounded-xl transition flex flex-col items-center ${
+                    isSelected
+                      ? 'bg-gradient-to-r from-cyan-400 to-indigo-500 text-slate-950 font-bold'
+                      : 'text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  <span>{day}</span>
+                  <div className="flex items-center gap-1 mt-0.5 h-1.5">
+                    {hasCredit && <span className={`w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-slate-950' : 'bg-emerald-400'}`} />}
+                    {hasDebit && <span className={`w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-slate-950' : 'bg-rose-400'}`} />}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="bg-slate-950/80 border border-white/10 rounded-2xl p-3.5 space-y-2.5 max-h-52 overflow-y-auto">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-white">
+              {selectedDate ? formatDisplayDate(selectedDate) : 'Pick a date'}
+            </span>
+            <div className="flex items-center gap-3 tabular-nums">
+              <span className="text-emerald-300 font-semibold">+{formatMoney(daySummary.credit)}</span>
+              <span className="text-rose-300 font-semibold">-{formatMoney(daySummary.debit)}</span>
+            </div>
+          </div>
+
+          {dayEntries.length === 0 ? (
+            <p className="text-xs text-slate-500">No entries logged on this date.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {dayEntries.map((tx) => (
+                <div
+                  key={tx.id}
+                  className="flex items-center justify-between gap-2 text-xs bg-slate-900/90 border border-white/5 rounded-xl px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-slate-100 font-medium truncate">{tx.description}</div>
+                    <div className="text-[10px] text-slate-400">
+                      {tx.category} · {tx.wallet}
+                      {tx.time ? ` · ${formatTime12h(tx.time)}` : ''}
+                    </div>
+                  </div>
+                  <span
+                    className={`font-bold tabular-nums shrink-0 ${
+                      tx.type === 'credit' ? 'text-emerald-300' : 'text-rose-300'
+                    }`}
+                  >
+                    {tx.type === 'credit' ? '+' : '-'}
+                    {currencySymbol}
+                    {Math.round(tx.amount).toLocaleString('en-IN')}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => {
+              onApplyFilter('');
+              onClose();
+            }}
+            className="px-3.5 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-300"
+          >
+            Clear filter
+          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onApplyFilter(selectedDate || DEFAULT_PICKER_DATE);
+                onClose();
+              }}
+              className="px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-white/10 border border-cyan-400/35 text-xs font-bold text-cyan-200"
+            >
+              Filter Table
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-cyan-400 to-indigo-500 text-slate-950 text-xs font-bold"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CalculatorPopupModal({ open, onClose, calcExpr, onPress, onApply, calcPreview, currencySymbol }) {
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        onClose();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        onApply();
+      } else if (e.key === 'Backspace') {
+        onPress('⌫');
+      } else if (/^[0-9.+\-*/]$/.test(e.key)) {
+        const mapped = e.key === '*' ? '×' : e.key === '/' ? '÷' : e.key;
+        onPress(mapped);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose, onApply, onPress]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-sm rounded-3xl bg-[#0b1222] border border-cyan-400/25 p-6 space-y-4 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-2xl bg-cyan-400/15 border border-cyan-400/30 flex items-center justify-center text-cyan-300">
+              <Calculator className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-extrabold text-white">Quick Calculator</h2>
+              <p className="text-[11px] text-slate-400">Calculate & apply to Amount ({currencySymbol})</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300"
+            aria-label="Close calculator modal"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="bg-slate-950 border border-white/10 rounded-2xl p-4 text-right space-y-1">
+          <div className="text-xs font-mono text-slate-400 truncate min-h-[16px]">{calcExpr || '0'}</div>
+          <div className="text-2xl font-extrabold text-cyan-300 tabular-nums">
+            {currencySymbol}
+            {calcPreview !== null ? calcPreview.toLocaleString('en-IN') : '0'}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-4 gap-2 text-sm">
+          {['C', '⌫', '÷', '×', '7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', '='].map((k) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => onPress(k)}
+              className={`py-3 rounded-xl font-bold transition ${
+                k === '='
+                  ? 'bg-gradient-to-r from-cyan-400 to-indigo-500 text-slate-950'
+                  : ['C', '⌫', '÷', '×', '-', '+'].includes(k)
+                  ? 'bg-white/10 text-cyan-200 hover:bg-white/15'
+                  : 'bg-slate-900 text-slate-100 hover:bg-white/10 border border-white/5'
+              }`}
+            >
+              {k}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => onPress('0')}
+            className="col-span-2 py-3 rounded-xl bg-slate-900 text-slate-100 font-bold hover:bg-white/10 border border-white/5"
+          >
+            0
+          </button>
+          <button
+            type="button"
+            onClick={() => onPress('.')}
+            className="py-3 rounded-xl bg-slate-900 text-slate-100 font-bold hover:bg-white/10 border border-white/5"
+          >
+            .
+          </button>
+          <button
+            type="button"
+            onClick={onApply}
+            className="py-3 rounded-xl bg-emerald-400 text-slate-950 font-extrabold hover:bg-emerald-300"
+          >
+            Use
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -325,14 +775,20 @@ export default function App() {
   }));
   const [isLocked, setIsLocked] = useState(() => Boolean(safeReadJSON(STORAGE_KEYS.settings, {}).pinHash));
   const [pinEntry, setPinEntry] = useState('');
-  const [showWelcome, setShowWelcome] = useState(() => !safeReadJSON(STORAGE_KEYS.settings, {}).userName);
+
+  const [welcomeDismissed, setWelcomeDismissed] = useState(() => safeReadString(STORAGE_KEYS.welcomeDismissed, '') === '1');
+  const [showWelcome, setShowWelcome] = useState(
+    () => !safeReadJSON(STORAGE_KEYS.settings, {}).userName && safeReadString(STORAGE_KEYS.welcomeDismissed, '') !== '1'
+  );
 
   const [lastWeeklyShownKey, setLastWeeklyShownKey] = useState(() => safeReadString(STORAGE_KEYS.weeklyCongrats, ''));
   const [lastMonthlyShownKey, setLastMonthlyShownKey] = useState(() => safeReadString(STORAGE_KEYS.monthlyCongrats, ''));
 
   const [dismissedWeekly, setDismissedWeekly] = useState(false);
   const [dismissedMonthly, setDismissedMonthly] = useState(false);
-  const [showGreetingModal, setShowGreetingModal] = useState(() => Boolean(safeReadJSON(STORAGE_KEYS.settings, {}).userName));
+  const [showGreetingModal, setShowGreetingModal] = useState(
+    () => Boolean(safeReadJSON(STORAGE_KEYS.settings, {}).userName) || safeReadString(STORAGE_KEYS.welcomeDismissed, '') === '1'
+  );
 
   const [greetingIndex, setGreetingIndex] = useState(() => {
     try {
@@ -357,7 +813,8 @@ export default function App() {
     }
   }, []);
 
-  const greetingText = GREETING_TEMPLATES[greetingIndex](settings.userName?.trim() || 'friend');
+  const cleanUserName = settings.userName?.trim() || '';
+  const greetingText = GREETING_TEMPLATES[greetingIndex](cleanUserName);
 
   const [currency, setCurrency] = useState(() => {
     try {
@@ -380,14 +837,25 @@ export default function App() {
   const [billDueDay, setBillDueDay] = useState('5');
   const [billWallet, setBillWallet] = useState('UPI');
 
+  // Charts hidden by default — persisted if the user toggles them on
+  const [showAnalyticsCharts, setShowAnalyticsCharts] = useState(
+    () => safeReadString(STORAGE_KEYS.showCharts, '0') === '1'
+  );
+
   const [tableScope, setTableScope] = useState('cycle');
   const [comparisonRange, setComparisonRange] = useState('all');
   const [breakdownScope, setBreakdownScope] = useState('cycle');
   const [activeCategoryFilter, setActiveCategoryFilter] = useState('');
+  const [calendarFilterDate, setCalendarFilterDate] = useState('');
+  const [showCalendarModal, setShowCalendarModal] = useState(false);
+  const [modalSelectedDate, setModalSelectedDate] = useState(DEFAULT_PICKER_DATE);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState('all');
   const [undoToast, setUndoToast] = useState(null);
   const [showSuggestions, setShowSuggestions] = useState(false);
+
+  const [showCalcModal, setShowCalcModal] = useState(false);
+  const [calcExpr, setCalcExpr] = useState('');
 
   const [salaryDraft, setSalaryDraft] = useState('');
   const [expenseDraft, setExpenseDraft] = useState('');
@@ -396,10 +864,10 @@ export default function App() {
 
   const [type, setType] = useState('debit');
   const [amount, setAmount] = useState('');
-  const [category, setCategory] = useState(CATEGORIES.debit[0]);
+  const [category, setCategory] = useState(DEBIT_CATEGORIES[0]);
   const [description, setDescription] = useState('');
   const [wallet, setWallet] = useState('UPI');
-  const [date, setDate] = useState(() => toIsoDate(new Date()));
+  const [date, setDate] = useState(DEFAULT_PICKER_DATE);
 
   const todayIso = toIsoDate(new Date());
   const todayMonthKey = todayIso.slice(0, 7);
@@ -551,10 +1019,12 @@ export default function App() {
       window.localStorage.setItem(STORAGE_KEYS.currency, currency);
       window.localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
       window.localStorage.setItem(STORAGE_KEYS.recurringBills, JSON.stringify(recurringBills));
+      window.localStorage.setItem(STORAGE_KEYS.showCharts, showAnalyticsCharts ? '1' : '0');
+      if (welcomeDismissed) window.localStorage.setItem(STORAGE_KEYS.welcomeDismissed, '1');
     } catch {
       // Ignore quota error
     }
-  }, [savingsGoal, currency, settings, recurringBills]);
+  }, [savingsGoal, currency, settings, recurringBills, showAnalyticsCharts, welcomeDismissed]);
 
   const cycles = useMemo(() => {
     const salaryTx = transactions
@@ -682,7 +1152,6 @@ export default function App() {
 
   const currentStatsBase = useMemo(() => getCycleStats(currentCycle), [getCycleStats, currentCycle]);
 
-  // Try Phase #5: Cumulative Left-to-Spend carry-forward across prior pay cycles
   const carryForwardINR = useMemo(() => {
     if (activeCycleIndex <= 0) return 0;
     let rolled = 0;
@@ -713,7 +1182,7 @@ export default function App() {
       name: billName.trim(),
       amount: Number(billAmount) / CURRENCIES[currency].rate,
       dueDay,
-      category: 'Bills',
+      category: 'Rent & Bills',
       wallet: billWallet,
       lastPaidMonth: '',
     };
@@ -723,11 +1192,13 @@ export default function App() {
   };
 
   const handleMarkBillPaid = (bill) => {
+    const now = new Date();
     const tx = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      date: todayIso,
+      date: toIsoDate(now),
+      time: toTimeHHMM(now),
       type: 'debit',
-      category: bill.category || 'Bills',
+      category: normalizeCategory(bill.category || 'Rent & Bills', 'debit'),
       description: `${bill.name} (Recurring Bill)`,
       amount: bill.amount,
       wallet: bill.wallet || 'UPI',
@@ -785,9 +1256,11 @@ export default function App() {
         (t) => !(t.type === 'credit' && t.category === 'Salary' && t.date >= currentCycle.start && t.date <= currentCycle.end)
       );
       if (targetINR === 0) return withoutCycleSalary;
+      const now = new Date();
       const newEntry = {
         id: `salary-${anchorDate}`,
         date: anchorDate,
+        time: toTimeHHMM(now),
         type: 'credit',
         category: 'Salary',
         description: `Monthly Salary (${formatDisplayDate(anchorDate)})`,
@@ -812,6 +1285,7 @@ export default function App() {
         {
           id: `expense-adjust-${currentCycle.start}`,
           date: entryDate,
+          time: toTimeHHMM(new Date()),
           type: 'debit',
           category: 'Other',
           description: `Direct Expense Entry (${currentCycle.label})`,
@@ -826,11 +1300,13 @@ export default function App() {
   const handleAddTransaction = (e) => {
     e.preventDefault();
     if (!amount || Number(amount) <= 0) return;
+    const now = new Date();
     const newTx = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      date: date || todayIso,
+      date: date || DEFAULT_PICKER_DATE,
+      time: toTimeHHMM(now),
       type,
-      category,
+      category: normalizeCategory(category, type),
       description: String(description || category).trim(),
       amount: Number(amount) / CURRENCIES[currency].rate,
       wallet,
@@ -841,6 +1317,31 @@ export default function App() {
     setDescription('');
     setShowSuggestions(false);
   };
+
+  const handleCalcPress = useCallback((token) => {
+    if (token === 'C') {
+      setCalcExpr('');
+      return;
+    }
+    if (token === '⌫') {
+      setCalcExpr((prev) => prev.slice(0, -1));
+      return;
+    }
+    if (token === '=') {
+      const val = evaluateMathExpr(calcExpr);
+      if (val !== null) setCalcExpr(String(val));
+      return;
+    }
+    setCalcExpr((prev) => `${prev}${token}`);
+  }, [calcExpr]);
+
+  const handleApplyCalc = useCallback(() => {
+    const val = evaluateMathExpr(calcExpr);
+    if (val !== null && val > 0) {
+      setAmount(String(val));
+      setShowCalcModal(false);
+    }
+  }, [calcExpr]);
 
   const handleDelete = (id) => {
     const target = transactions.find((t) => t.id === id);
@@ -898,6 +1399,7 @@ export default function App() {
       .filter((t) => {
         const matchesType = filterType === 'all' || t.type === filterType;
         const matchesCat = !activeCategoryFilter || t.category === activeCategoryFilter;
+        const matchesDate = !calendarFilterDate || t.date === calendarFilterDate;
         const q = searchQuery.toLowerCase();
         const matchesSearch =
           !q ||
@@ -905,10 +1407,10 @@ export default function App() {
           t.category.toLowerCase().includes(q) ||
           t.wallet.toLowerCase().includes(q) ||
           t.date.includes(q);
-        return matchesType && matchesCat && matchesSearch;
+        return matchesType && matchesCat && matchesDate && matchesSearch;
       })
-      .sort((a, b) => b.date.localeCompare(a.date));
-  }, [sourceList, filterType, activeCategoryFilter, searchQuery]);
+      .sort((a, b) => `${b.date} ${b.time || ''}`.localeCompare(`${a.date} ${a.time || ''}`));
+  }, [sourceList, filterType, activeCategoryFilter, calendarFilterDate, searchQuery]);
 
   const handleExportPDF = () => {
     const rowsToPrint = filteredList.length > 0 ? filteredList : sourceList;
@@ -918,7 +1420,7 @@ export default function App() {
       .map(
         (t, i) => `
           <tr class="${i % 2 === 1 ? 'alt' : ''}">
-            <td>${escapeHtml(formatDisplayDate(t.date))}</td>
+            <td>${escapeHtml(formatDisplayDate(t.date))} ${t.time ? escapeHtml(formatTime12h(t.time)) : ''}</td>
             <td>${escapeHtml(t.description)}</td>
             <td>${escapeHtml(t.category)} · ${escapeHtml(t.wallet)}</td>
             <td>${t.type.toUpperCase()}</td>
@@ -930,9 +1432,9 @@ export default function App() {
     const html = `<!doctype html><html><head><meta charset="utf-8"/><title>FinTrack Pro Statement</title>
       <style>body{font-family:system-ui,sans-serif;padding:28px;color:#0f172a}table{width:100%;border-collapse:collapse;margin-top:14px;font-size:12px}th{background:#0f172a;color:#fff;padding:8px;text-align:left}td{padding:7px;border-bottom:1px solid #e2e8f0}.num{text-align:right}.pos{color:#047857}.neg{color:#be123c}tr.alt td{background:#f8fafc}</style>
       </head><body>
-      <h2>FinTrack Pro — ${escapeHtml(settings.userName || 'Personal')} Statement</h2>
+      <h2>FinTrack Pro — ${escapeHtml(cleanUserName || 'Personal')} Statement</h2>
       <p style="font-size:12px;color:#475569">${escapeHtml(currentCycle?.label)} · Currency: ${escapeHtml(currency)}</p>
-      <table><thead><tr><th>Date</th><th>Description</th><th>Category / Wallet</th><th>Type</th><th class="num">Amount</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+      <table><thead><tr><th>Date & Time</th><th>Description</th><th>Category / Wallet</th><th>Type</th><th class="num">Amount</th></tr></thead><tbody>${rowsHtml}</tbody></table>
       <script>window.onload=function(){setTimeout(function(){window.print()},150)}</script></body></html>`;
 
     const blob = new Blob([html], { type: 'text/html' });
@@ -955,7 +1457,7 @@ export default function App() {
       return {
         id: cycle.id,
         name: cycle.label,
-        'Budget Left': Number((stats.spendablePool * rate).toFixed(2)),
+        'Budget Left': Number((Math.max(0, stats.spendableLeft) * rate).toFixed(2)),
         Spent: Number((stats.debit * rate).toFixed(2)),
         Saved: Number((stats.effectiveSavings * rate).toFixed(2)),
       };
@@ -974,12 +1476,14 @@ export default function App() {
     breakdownTransactions
       .filter((t) => t.type === 'debit')
       .forEach((t) => {
-        map[t.category] = (map[t.category] || 0) + t.amount * CURRENCIES[currency].rate;
+        const cat = normalizeCategory(t.category, 'debit');
+        map[cat] = (map[cat] || 0) + t.amount * CURRENCIES[currency].rate;
       });
     return Object.entries(map).map(([name, value]) => ({ name, value: Number(value.toFixed(2)) }));
   }, [breakdownTransactions, currency]);
 
   const creditCategories = CATEGORIES.credit.filter((c) => c !== 'Salary');
+  const calcPreview = evaluateMathExpr(calcExpr);
 
   if (isLocked) {
     return (
@@ -1016,7 +1520,7 @@ export default function App() {
 
   const weekSaved = congratsSchedule.weekDiff >= 0;
   const monthSaved = congratsSchedule.monthDiff >= 0;
-  const userLabel = settings.userName?.trim() || 'friend';
+  const userSuffix = cleanUserName ? `, ${cleanUserName}` : '';
 
   return (
     <div className="min-h-screen bg-[#060a14] text-slate-100 relative overflow-x-hidden">
@@ -1026,31 +1530,48 @@ export default function App() {
             <div className="w-full max-w-md rounded-3xl bg-[#0b1222] border border-cyan-400/25 p-6 space-y-4 text-center">
               <h2 className="text-xl font-extrabold text-white">Welcome to FinTrack Pro</h2>
               <p className="text-xs text-slate-400">
-                What should we call you? Used only locally for greetings and PDF statements.
+                Optional display name for greetings and PDF statements. Stored only on your device.
               </p>
               <input
                 autoFocus
                 type="text"
-                placeholder="Your name (e.g., Siddartha)"
+                placeholder="Your name (optional)"
                 value={settings.userName}
                 onChange={(e) => setSettings((s) => ({ ...s, userName: e.target.value }))}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
+                    setWelcomeDismissed(true);
                     setShowWelcome(false);
                     setShowGreetingModal(true);
                   }
                 }}
                 className="w-full bg-slate-950 border border-white/15 focus:border-cyan-400 rounded-2xl px-4 py-3 text-sm text-white outline-none text-center"
               />
-              <button
-                onClick={() => {
-                  setShowWelcome(false);
-                  setShowGreetingModal(true);
-                }}
-                className="w-full py-3 rounded-2xl bg-gradient-to-r from-cyan-400 to-indigo-500 text-slate-950 font-bold text-sm"
-              >
-                Start Tracking
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettings((s) => ({ ...s, userName: '' }));
+                    setWelcomeDismissed(true);
+                    setShowWelcome(false);
+                    setShowGreetingModal(true);
+                  }}
+                  className="py-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 font-semibold text-sm"
+                >
+                  Skip for now
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWelcomeDismissed(true);
+                    setShowWelcome(false);
+                    setShowGreetingModal(true);
+                  }}
+                  className="py-3 rounded-2xl bg-gradient-to-r from-cyan-400 to-indigo-500 text-slate-950 font-bold text-sm"
+                >
+                  Start Tracking
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -1063,7 +1584,7 @@ export default function App() {
               </div>
               <div className="space-y-1">
                 <h2 className="text-xl font-extrabold text-white">
-                  {weekSaved ? `Nice week, ${userLabel}!` : `Weekly check-in, ${userLabel}`}
+                  {weekSaved ? `Nice week${userSuffix}!` : `Weekly check-in${userSuffix}`}
                 </h2>
                 <p className="text-xs text-slate-400">Shown once per week every Monday</p>
               </div>
@@ -1093,7 +1614,7 @@ export default function App() {
               </div>
               <div className="space-y-1">
                 <h2 className="text-xl font-extrabold text-white">
-                  {monthSaved ? `Great month, ${userLabel}!` : `Monthly recap, ${userLabel}`}
+                  {monthSaved ? `Great month${userSuffix}!` : `Monthly recap${userSuffix}`}
                 </h2>
                 <p className="text-xs text-slate-400">
                   {settings.monthlyTriggerMode === 'first_of_month' ? 'Triggered on 1st of month' : 'Triggered on salary credit'}
@@ -1144,6 +1665,27 @@ export default function App() {
           </div>
         )}
 
+        <CalendarPopupModal
+          open={showCalendarModal}
+          onClose={() => setShowCalendarModal(false)}
+          selectedDate={modalSelectedDate}
+          onSelectDate={(iso) => setModalSelectedDate(iso)}
+          onApplyFilter={(iso) => setCalendarFilterDate(iso)}
+          transactions={transactions}
+          formatMoney={formatMoney}
+          currencySymbol={CURRENCIES[currency].symbol}
+        />
+
+        <CalculatorPopupModal
+          open={showCalcModal}
+          onClose={() => setShowCalcModal(false)}
+          calcExpr={calcExpr}
+          onPress={handleCalcPress}
+          onApply={handleApplyCalc}
+          calcPreview={calcPreview}
+          currencySymbol={CURRENCIES[currency].symbol}
+        />
+
         <header className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-slate-900/75 border border-white/10 rounded-3xl p-4 sm:p-5">
           <div className="flex items-center gap-3.5">
             <div className="p-3 rounded-2xl bg-cyan-400/15 border border-cyan-400/30 text-cyan-300">
@@ -1156,7 +1698,7 @@ export default function App() {
                   onClick={() => setShowWelcome(true)}
                   className="text-[11px] px-2.5 py-0.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-cyan-200"
                 >
-                  {settings.userName || 'Set name'}
+                  {cleanUserName || 'Set name'}
                 </button>
                 <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-400/10 text-emerald-300 border border-emerald-400/20">
                   <ShieldCheck className="w-3 h-3" /> {transactions.length}
@@ -1167,9 +1709,7 @@ export default function App() {
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-400 mt-0.5">
-                {currentCycle?.label}
-              </p>
+              <p className="text-xs text-slate-400 mt-0.5">{currentCycle?.label}</p>
             </div>
           </div>
 
@@ -1178,7 +1718,10 @@ export default function App() {
               <button
                 type="button"
                 disabled={activeCycleIndex <= 0}
-                onClick={() => setSelectedCycleId(cycles[activeCycleIndex - 1]?.id || null)}
+                onClick={() => {
+                  setSelectedCycleId(cycles[activeCycleIndex - 1]?.id || null);
+                  setBreakdownScope('cycle');
+                }}
                 className="p-1.5 rounded-xl hover:bg-white/10 disabled:opacity-30"
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -1189,12 +1732,27 @@ export default function App() {
               <button
                 type="button"
                 disabled={activeCycleIndex >= cycles.length - 1}
-                onClick={() => setSelectedCycleId(cycles[activeCycleIndex + 1]?.id || null)}
+                onClick={() => {
+                  setSelectedCycleId(cycles[activeCycleIndex + 1]?.id || null);
+                  setBreakdownScope('cycle');
+                }}
                 className="p-1.5 rounded-xl hover:bg-white/10 disabled:opacity-30"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setModalSelectedDate(calendarFilterDate || DEFAULT_PICKER_DATE);
+                setShowCalendarModal(true);
+              }}
+              className="flex items-center gap-2 bg-slate-950 hover:bg-white/10 border border-white/10 hover:border-cyan-400/50 rounded-2xl px-3 py-2 text-xs text-slate-100 transition"
+            >
+              <Calendar className="w-3.5 h-3.5 text-cyan-300" />
+              <span>{calendarFilterDate ? formatDisplayDate(calendarFilterDate) : '30 Jan 2027'}</span>
+            </button>
 
             <div className="flex items-center gap-1.5 bg-slate-950 border border-white/10 rounded-2xl px-2.5 py-2 text-xs">
               <Globe className="w-3.5 h-3.5 text-cyan-300" />
@@ -1300,6 +1858,18 @@ export default function App() {
               >
                 <Bell className="w-3 h-3" /> Recurring Bills ({recurringBills.length})
               </button>
+              <button
+                type="button"
+                onClick={() => setShowAnalyticsCharts((v) => !v)}
+                className={`inline-flex items-center gap-1.5 text-xs px-3 py-1 rounded-full border transition ${
+                  showAnalyticsCharts
+                    ? 'bg-cyan-400/15 border-cyan-400/40 text-cyan-200'
+                    : 'bg-slate-950 hover:bg-white/10 border-white/10 text-slate-200'
+                }`}
+              >
+                <BarChart3 className="w-3 h-3" />
+                {showAnalyticsCharts ? 'Hide Charts' : 'Show Charts'}
+              </button>
             </div>
             {currentStats.savingsBreach > 0 && (
               <div className="inline-flex items-center gap-1.5 text-xs px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-200">
@@ -1371,7 +1941,7 @@ export default function App() {
                 <span className="text-sm text-slate-400">{CURRENCIES[currency].symbol}</span>
                 <input
                   type="number"
-                  placeholder="90000"
+                  placeholder="0"
                   value={isEditingSalary ? salaryDraft : currentStats.baseSalary > 0 ? Math.round(currentStats.baseSalary * CURRENCIES[currency].rate) : ''}
                   onFocus={() => {
                     setIsEditingSalary(true);
@@ -1395,7 +1965,7 @@ export default function App() {
                 <span className="text-sm text-slate-400">{CURRENCIES[currency].symbol}</span>
                 <input
                   type="number"
-                  placeholder="50000"
+                  placeholder="0"
                   value={savingsGoal > 0 ? Math.round(savingsGoal * CURRENCIES[currency].rate) : ''}
                   onChange={(e) => setSavingsGoal(e.target.value ? Number(e.target.value) / CURRENCIES[currency].rate : 0)}
                   className="w-full bg-transparent text-lg font-bold text-amber-300 tabular-nums outline-none"
@@ -1414,7 +1984,7 @@ export default function App() {
                 <span className="text-sm text-slate-400">{CURRENCIES[currency].symbol}</span>
                 <input
                   type="number"
-                  placeholder="1000"
+                  placeholder="0"
                   value={isEditingExpense ? expenseDraft : currentStats.debit > 0 ? Math.round(currentStats.debit * CURRENCIES[currency].rate) : ''}
                   onFocus={() => {
                     setIsEditingExpense(true);
@@ -1439,20 +2009,85 @@ export default function App() {
           </div>
         </section>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          <form onSubmit={handleAddTransaction} className="bg-slate-900/75 border border-white/10 rounded-3xl p-5 space-y-3 h-fit">
-            <h2 className="text-sm font-bold text-white flex items-center gap-2">
-              <Plus className="w-4 h-4 text-cyan-300" /> Add Entry
-            </h2>
+        <div className={showAnalyticsCharts ? 'grid grid-cols-1 lg:grid-cols-3 gap-5' : 'flex justify-center'}>
+          <form
+            onSubmit={handleAddTransaction}
+            className={`bg-gradient-to-b from-slate-900/90 to-[#0a1020]/95 border border-white/10 shadow-2xl shadow-black/40 rounded-3xl p-6 space-y-4 h-fit ${
+              showAnalyticsCharts ? 'w-full' : 'w-full max-w-2xl'
+            }`}
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-white/5">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-cyan-400/15 border border-cyan-400/30 flex items-center justify-center text-cyan-300">
+                  <Plus className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-extrabold text-white">Add Entry</h2>
+                  <p className="text-[11px] text-slate-400">Log income or expenses in seconds</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCalcModal(true)}
+                className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl border bg-slate-950/90 border-white/10 text-cyan-200 hover:border-cyan-400/50 hover:bg-cyan-400/10 transition font-semibold"
+              >
+                <Calculator className="w-3.5 h-3.5" /> Calc
+              </button>
+            </div>
 
-            <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-950 border border-white/10 rounded-2xl">
+            {!showAnalyticsCharts && (
+              <div className="grid grid-cols-3 gap-2 text-center bg-slate-950/75 border border-white/5 rounded-2xl p-2.5">
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">Budget Left</div>
+                  <div className="text-xs font-extrabold text-sky-300 tabular-nums mt-0.5">
+                    {formatMoney(Math.max(0, currentStats.spendableLeft))}
+                  </div>
+                </div>
+                <div className="border-x border-white/10">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">Spent</div>
+                  <div className="text-xs font-extrabold text-rose-300 tabular-nums mt-0.5">
+                    {formatMoney(currentStats.debit)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">Saved</div>
+                  <div className="text-xs font-extrabold text-emerald-300 tabular-nums mt-0.5">
+                    {formatMoney(currentStats.effectiveSavings)}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_CHIPS.map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  onClick={() => {
+                    setType(chip.type);
+                    setCategory(chip.category);
+                    setWallet(chip.wallet);
+                    if (!description) setDescription(chip.label);
+                  }}
+                  className="text-[11px] px-2.5 py-1 rounded-full bg-slate-950/90 hover:bg-white/10 border border-white/10 text-slate-300 transition"
+                >
+                  {chip.type === 'credit' ? '+' : '-'} {chip.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-950/90 border border-white/10 rounded-2xl">
               <button
                 type="button"
                 onClick={() => {
                   setType('credit');
                   setCategory(creditCategories[0] || 'Bonus');
                 }}
-                className={`py-2 rounded-xl text-xs font-bold ${type === 'credit' ? 'bg-emerald-400 text-slate-950' : 'text-slate-400'}`}
+                className={`py-2.5 rounded-xl text-xs font-bold transition ${
+                  type === 'credit'
+                    ? 'bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
               >
                 + Money In
               </button>
@@ -1460,9 +2095,13 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setType('debit');
-                  setCategory(CATEGORIES.debit[0]);
+                  setCategory(DEBIT_CATEGORIES[0]);
                 }}
-                className={`py-2 rounded-xl text-xs font-bold ${type === 'debit' ? 'bg-rose-500 text-white' : 'text-slate-400'}`}
+                className={`py-2.5 rounded-xl text-xs font-bold transition ${
+                  type === 'debit'
+                    ? 'bg-gradient-to-r from-rose-500 to-pink-500 text-white shadow-lg shadow-rose-500/20'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
               >
                 - Spent
               </button>
@@ -1475,24 +2114,36 @@ export default function App() {
               placeholder={`Amount (${CURRENCIES[currency].symbol})`}
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              className="w-full bg-slate-950 border border-white/10 rounded-xl px-3.5 py-2.5 text-sm outline-none focus:border-cyan-400"
+              className="w-full bg-slate-950/90 border border-white/10 rounded-xl px-4 py-3 text-sm text-white placeholder:text-slate-500 outline-none focus:border-cyan-400 transition"
             />
 
-            <div className="grid grid-cols-2 gap-2">
-              <select value={category} onChange={(e) => setCategory(e.target.value)} className="bg-slate-950 border border-white/10 rounded-xl px-2.5 py-2 text-xs outline-none">
-                {(type === 'credit' ? ['Salary', ...creditCategories] : CATEGORIES.debit).map((cat) => (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="bg-slate-950/90 border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 outline-none focus:border-cyan-400 transition"
+              >
+                {(type === 'credit' ? ['Salary', ...creditCategories] : DEBIT_CATEGORIES).map((cat) => (
                   <option key={cat} value={cat}>{cat}</option>
                 ))}
               </select>
-              <CustomDatePicker value={date} onChange={setDate} />
+              <SimpleDatePicker
+                value={date}
+                onChange={(iso) => setDate(iso || DEFAULT_PICKER_DATE)}
+                placeholderLabel="30 Jan 2027"
+              />
             </div>
 
-            <select value={wallet} onChange={(e) => setWallet(e.target.value)} className="w-full bg-slate-950 border border-white/10 rounded-xl px-2.5 py-2 text-xs outline-none">
+            <select
+              value={wallet}
+              onChange={(e) => setWallet(e.target.value)}
+              className="w-full bg-slate-950/90 border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 outline-none focus:border-cyan-400 transition"
+            >
               {WALLETS.map((w) => <option key={w} value={w}>{w}</option>)}
             </select>
 
             <div className="relative">
-              <div className="flex gap-1.5">
+              <div className="flex gap-2">
                 <input
                   type="text"
                   placeholder="Description (type to see matches)"
@@ -1503,13 +2154,13 @@ export default function App() {
                     setDescription(e.target.value);
                     setShowSuggestions(true);
                   }}
-                  className="flex-1 bg-slate-950 border border-white/10 rounded-xl px-3.5 py-2 text-xs outline-none focus:border-cyan-400"
+                  className="flex-1 bg-slate-950/90 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-slate-100 placeholder:text-slate-500 outline-none focus:border-cyan-400 transition"
                 />
                 <button
                   type="button"
                   onClick={handlePasteDescription}
                   title="Paste from clipboard"
-                  className="px-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-cyan-300"
+                  className="px-3 rounded-xl bg-slate-950/90 hover:bg-white/10 border border-white/10 text-cyan-300 transition"
                 >
                   <ClipboardPaste className="w-4 h-4" />
                 </button>
@@ -1537,92 +2188,100 @@ export default function App() {
               )}
             </div>
 
-            <button type="submit" className="w-full py-2.5 rounded-2xl bg-gradient-to-r from-cyan-400 to-indigo-500 text-slate-950 font-bold text-sm">
+            <button
+              type="submit"
+              className="w-full py-3 rounded-2xl bg-gradient-to-r from-cyan-400 to-indigo-500 hover:brightness-110 text-slate-950 font-extrabold text-sm shadow-lg shadow-cyan-500/20 transition"
+            >
               Save Entry
             </button>
           </form>
 
-          <div className="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-5">
-            <div className="bg-slate-900/75 border border-white/10 rounded-3xl p-5 flex flex-col">
-              <div className="mb-3 flex items-start justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-bold text-white">Cycle Comparison</h2>
-                  <p className="text-xs text-slate-400">Tap a bar to switch cycles</p>
+          {showAnalyticsCharts && (
+            <div className="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div className="bg-slate-900/75 border border-white/10 rounded-3xl p-5 flex flex-col">
+                <div className="mb-3 flex items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-white">Cycle Comparison</h2>
+                    <p className="text-xs text-slate-400">Tap a bar to switch cycles</p>
+                  </div>
+                  <select value={comparisonRange} onChange={(e) => setComparisonRange(e.target.value)} className="bg-slate-950 border border-white/10 rounded-lg px-2 py-1 text-xs outline-none">
+                    <option value="2">2</option>
+                    <option value="3">3</option>
+                    <option value="6">6</option>
+                    <option value="all">All</option>
+                  </select>
                 </div>
-                <select value={comparisonRange} onChange={(e) => setComparisonRange(e.target.value)} className="bg-slate-950 border border-white/10 rounded-lg px-2 py-1 text-xs outline-none">
-                  <option value="2">2</option>
-                  <option value="3">3</option>
-                  <option value="6">6</option>
-                  <option value="all">All</option>
-                </select>
-              </div>
-              <div className="flex-1 min-h-[245px] w-full overflow-x-auto">
-                <div style={{ minWidth: `${Math.max(chartData.length * 140, 300)}px`, height: '245px' }}>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={chartData}
-                      onClick={(state) => {
-                        const clicked = state?.activePayload?.[0]?.payload?.id;
-                        if (clicked) setSelectedCycleId(clicked);
-                      }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
-                      <XAxis dataKey="name" stroke="#94a3b8" fontSize={10} interval={0} />
-                      <YAxis stroke="#94a3b8" fontSize={11} />
-                      <Tooltip contentStyle={{ backgroundColor: '#090f1d', borderColor: 'rgba(255,255,255,0.15)', borderRadius: '14px', fontSize: '12px' }} />
-                      <Legend wrapperStyle={{ fontSize: '11px' }} />
-                      <Bar dataKey="Budget Left" fill="#38bdf8" radius={[8, 8, 0, 0]} />
-                      <Bar dataKey="Spent" fill="#fb7185" radius={[8, 8, 0, 0]} />
-                      <Bar dataKey="Saved" fill="#34d399" radius={[8, 8, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-            </div>
-
-            <div className="bg-slate-900/75 border border-white/10 rounded-3xl p-5 flex flex-col">
-              <div className="mb-3 flex items-start justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-bold text-white flex items-center gap-1.5">
-                    <PieChartIcon className="w-4 h-4 text-cyan-300" /> Spending Breakdown
-                  </h2>
-                  <p className="text-xs text-slate-400">Tap a slice to filter</p>
-                </div>
-                <select value={breakdownScope} onChange={(e) => setBreakdownScope(e.target.value)} className="bg-slate-950 border border-white/10 rounded-lg px-2 py-1 text-xs outline-none max-w-[160px]">
-                  <option value="cycle">This cycle</option>
-                  <option value="all">Everything</option>
-                  {[...cycles].reverse().map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
-                </select>
-              </div>
-              <div className="flex-1 min-h-[245px] w-full flex items-center justify-center">
-                {categoryData.length === 0 ? (
-                  <p className="text-xs text-slate-500 text-center">No spending logged yet.</p>
-                ) : (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={categoryData}
-                        dataKey="value"
-                        nameKey="name"
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={54}
-                        outerRadius={82}
-                        paddingAngle={4}
-                        onClick={(entry) => setActiveCategoryFilter((cur) => (cur === entry.name ? '' : entry.name))}
+                <div className="flex-1 min-h-[245px] w-full overflow-x-auto">
+                  <div style={{ minWidth: `${Math.max(chartData.length * 140, 300)}px`, height: '245px' }}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={chartData}
+                        onClick={(state) => {
+                          const clicked = state?.activePayload?.[0]?.payload?.id;
+                          if (clicked) {
+                            setSelectedCycleId(clicked);
+                            setBreakdownScope('cycle');
+                          }
+                        }}
                       >
-                        {categoryData.map((_, idx) => (
-                          <Cell key={idx} fill={PIE_COLORS[idx % PIE_COLORS.length]} className="cursor-pointer" />
-                        ))}
-                      </Pie>
-                      <Tooltip contentStyle={{ backgroundColor: '#090f1d', borderColor: 'rgba(255,255,255,0.15)', borderRadius: '14px', fontSize: '12px' }} />
-                      <Legend wrapperStyle={{ fontSize: '11px' }} />
-                    </PieChart>
-                  </ResponsiveContainer>
-                )}
+                        <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
+                        <XAxis dataKey="name" stroke="#94a3b8" fontSize={10} interval={0} />
+                        <YAxis stroke="#94a3b8" fontSize={11} />
+                        <Tooltip contentStyle={{ backgroundColor: '#090f1d', borderColor: 'rgba(255,255,255,0.15)', borderRadius: '14px', fontSize: '12px' }} />
+                        <Legend wrapperStyle={{ fontSize: '11px' }} />
+                        <Bar dataKey="Budget Left" fill="#38bdf8" radius={[8, 8, 0, 0]} />
+                        <Bar dataKey="Spent" fill="#fb7185" radius={[8, 8, 0, 0]} />
+                        <Bar dataKey="Saved" fill="#34d399" radius={[8, 8, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-slate-900/75 border border-white/10 rounded-3xl p-5 flex flex-col">
+                <div className="mb-3 flex items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-white flex items-center gap-1.5">
+                      <PieChartIcon className="w-4 h-4 text-cyan-300" /> Spending Breakdown
+                    </h2>
+                    <p className="text-xs text-slate-400">Tap a slice to filter</p>
+                  </div>
+                  <select value={breakdownScope} onChange={(e) => setBreakdownScope(e.target.value)} className="bg-slate-950 border border-white/10 rounded-lg px-2 py-1 text-xs outline-none max-w-[160px]">
+                    <option value="cycle">This cycle</option>
+                    <option value="all">Everything</option>
+                    {[...cycles].reverse().map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                  </select>
+                </div>
+                <div className="flex-1 min-h-[245px] w-full flex items-center justify-center">
+                  {categoryData.length === 0 ? (
+                    <p className="text-xs text-slate-500 text-center">No spending logged yet.</p>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={categoryData}
+                          dataKey="value"
+                          nameKey="name"
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={54}
+                          outerRadius={82}
+                          paddingAngle={4}
+                          onClick={(entry) => setActiveCategoryFilter((cur) => (cur === entry.name ? '' : entry.name))}
+                        >
+                          {categoryData.map((_, idx) => (
+                            <Cell key={idx} fill={PIE_COLORS[idx % PIE_COLORS.length]} className="cursor-pointer" />
+                          ))}
+                        </Pie>
+                        <Tooltip contentStyle={{ backgroundColor: '#090f1d', borderColor: 'rgba(255,255,255,0.15)', borderRadius: '14px', fontSize: '12px' }} />
+                        <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
 
         <div className="bg-slate-900/75 border border-white/10 rounded-3xl overflow-hidden">
@@ -1640,9 +2299,25 @@ export default function App() {
                   {activeCategoryFilter} ×
                 </button>
               )}
+              {calendarFilterDate && (
+                <button onClick={() => setCalendarFilterDate('')} className="text-xs px-2.5 py-0.5 rounded-full bg-rose-500/15 text-rose-200 border border-rose-500/30">
+                  {formatDisplayDate(calendarFilterDate)} ×
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setModalSelectedDate(calendarFilterDate || DEFAULT_PICKER_DATE);
+                  setShowCalendarModal(true);
+                }}
+                className="flex items-center gap-2 bg-slate-950 hover:bg-white/10 border border-white/10 hover:border-cyan-400/50 rounded-xl px-3 py-1.5 text-xs text-slate-100 transition"
+              >
+                <Calendar className="w-3.5 h-3.5 text-cyan-300" />
+                <span>{calendarFilterDate ? formatDisplayDate(calendarFilterDate) : '30 Jan 2027'}</span>
+              </button>
               <div className="flex items-center gap-1.5 bg-slate-950 border border-white/10 rounded-xl px-3 py-1.5 text-xs">
                 <Search className="w-3.5 h-3.5 text-slate-400" />
                 <input type="text" placeholder="Search..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="bg-transparent outline-none w-28 sm:w-40" />
@@ -1659,7 +2334,7 @@ export default function App() {
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-slate-950/60 text-slate-400 text-[11px] uppercase tracking-wider">
-                  <th className="py-3 px-3">Date</th>
+                  <th className="py-3 px-3">Date & Time</th>
                   <th className="py-3 px-3">Description</th>
                   <th className="py-3 px-3">Category / Wallet</th>
                   <th className="py-3 px-3 text-right">Amount</th>
@@ -1674,7 +2349,14 @@ export default function App() {
                 ) : (
                   filteredList.map((t) => (
                     <tr key={t.id} className="hover:bg-white/[0.03]">
-                      <td className="py-3 px-3 text-slate-400 whitespace-nowrap text-xs">{formatDisplayDate(t.date)}</td>
+                      <td className="py-3 px-3 text-slate-400 whitespace-nowrap text-xs">
+                        <div>{formatDisplayDate(t.date)}</div>
+                        {t.time && (
+                          <div className="text-[11px] text-slate-500 inline-flex items-center gap-1 mt-0.5">
+                            <Clock className="w-3 h-3" /> {formatTime12h(t.time)}
+                          </div>
+                        )}
+                      </td>
                       <td className="py-3 px-3 font-medium text-slate-100">{t.description}</td>
                       <td className="py-3 px-3 text-xs">
                         <span className="px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-slate-200">{t.category}</span>
