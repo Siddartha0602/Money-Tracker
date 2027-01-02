@@ -2029,30 +2029,6 @@ export default function App() {
               </button>
             </div>
 
-            {!showAnalyticsCharts && (
-              <div className="grid grid-cols-3 gap-2 text-center bg-slate-950/75 border border-white/5 rounded-2xl p-2.5">
-                <div>
-                  <div className="text-[10px] uppercase tracking-wider text-slate-400">Budget Left</div>
-                  <div className="text-xs font-extrabold text-sky-300 tabular-nums mt-0.5">
-                    {formatMoney(Math.max(0, currentStats.spendableLeft))}
-                  </div>
-                </div>
-                <div className="border-x border-white/10">
-                  <div className="text-[10px] uppercase tracking-wider text-slate-400">Spent</div>
-                  <div className="text-xs font-extrabold text-rose-300 tabular-nums mt-0.5">
-                    {formatMoney(currentStats.debit)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] uppercase tracking-wider text-slate-400">Saved</div>
-                  <div className="text-xs font-extrabold text-emerald-300 tabular-nums mt-0.5">
-                    {formatMoney(currentStats.effectiveSavings)}
-                  </div>
-                </div>
-              </div>
-            )}
-
-
             <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-950/90 border border-white/10 rounded-2xl">
               <button
                 type="button"
